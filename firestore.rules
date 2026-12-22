@@ -1,0 +1,112 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function pollPath(pollId) {
+      return /databases/$(database)/documents/polls/$(pollId);
+    }
+
+    function poll(pollId) {
+      return get(pollPath(pollId)).data;
+    }
+
+    function isGuessMode(p) {
+      return p.get('mode', 'normal') == 'guess';
+    }
+
+    function hasGuessed(pollId) {
+      return exists(/databases/$(database)/documents/polls/$(pollId)/guesses/$(request.auth.uid));
+    }
+
+    // Creator, or someone who has already locked in a guess.
+    function canSeeAnswers(pollId) {
+      return poll(pollId).ownerUid == request.auth.uid || hasGuessed(pollId);
+    }
+
+    function validPicks(data, p) {
+      return data.mf is string
+        && data.lf is string
+        && data.mf != data.lf
+        && data.mf in p.itemIds
+        && data.lf in p.itemIds;
+    }
+
+    // A poll ("thread"). Anyone signed in who has the link can open it;
+    // the ID is random and unguessable, so the link is the invite.
+    match /polls/{pollId} {
+      allow get: if signedIn();
+
+      // "My threads" list: only threads you created or voted on.
+      allow list: if signedIn() && request.auth.uid in resource.data.participants;
+
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.participants == [request.auth.uid]
+        && request.resource.data.kind in ['text', 'image']
+        && request.resource.data.get('mode', 'normal') in ['normal', 'guess']
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.items is list
+        && request.resource.data.items.size() >= 2
+        && request.resource.data.items.size() <= 4
+        && request.resource.data.itemIds is list
+        && request.resource.data.itemIds.size() == request.resource.data.items.size();
+
+      // The only change a non-owner can make: add themselves to participants.
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participants'])
+        && request.resource.data.participants.toSet()
+             .difference(resource.data.participants.toSet())
+             .hasOnly([request.auth.uid])
+        && request.resource.data.participants.toSet().hasAll(resource.data.participants.toSet());
+
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      // One vote doc per person, keyed by their uid.
+      match /votes/{uid} {
+        allow read: if signedIn();
+
+        allow create, update: if signedIn()
+          && uid == request.auth.uid
+          && request.resource.data.uid == uid
+          && validPicks(request.resource.data, poll(pollId))
+          // Guess mode: the creator's picks stay secret (they never vote publicly),
+          // and everyone else guesses before making their own picks.
+          && (!isGuessMode(poll(pollId))
+              || (poll(pollId).ownerUid != request.auth.uid && hasGuessed(pollId)));
+
+        allow delete: if signedIn() && uid == request.auth.uid;
+      }
+
+      // Guess mode: the creator's hidden picks. Written once, with the thread; never changed.
+      match /secret/{docId} {
+        allow get: if signedIn() && docId == 'picks' && canSeeAnswers(pollId);
+
+        allow create: if signedIn()
+          && docId == 'picks'
+          && getAfter(pollPath(pollId)).data.ownerUid == request.auth.uid
+          && isGuessMode(getAfter(pollPath(pollId)).data)
+          && request.resource.data.keys().hasOnly(['mf', 'lf'])
+          && validPicks(request.resource.data, getAfter(pollPath(pollId)).data);
+      }
+
+      // Guess mode: one guess per person, no take-backs.
+      match /guesses/{uid} {
+        allow get: if signedIn() && (uid == request.auth.uid || canSeeAnswers(pollId));
+        allow list: if signedIn() && canSeeAnswers(pollId);
+
+        allow create: if signedIn()
+          && uid == request.auth.uid
+          && request.resource.data.uid == uid
+          && isGuessMode(poll(pollId))
+          && poll(pollId).ownerUid != request.auth.uid
+          && validPicks(request.resource.data, poll(pollId));
+      }
+    }
+  }
+}

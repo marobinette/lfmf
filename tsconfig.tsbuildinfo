@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/auth.tsx","./src/firebase.ts","./src/main.tsx","./src/components/camera.tsx","./src/components/hero.tsx","./src/components/picker.tsx","./src/components/ui.tsx","./src/lib/image.ts","./src/lib/polls.ts","./src/pages/create.tsx","./src/pages/home.tsx","./src/pages/poll.tsx","./vite.config.ts"],"version":"5.9.3"}
